@@ -10,7 +10,7 @@ set cfg [::ttrek::web::prefs::mount $router -definitions $defs -origin $site -pr
 set baseReq [dict create method POST path /settings/prefs headers [dict create origin $site content-type application/x-www-form-urlencoded]]
 set success [dict create statusCode 200 headers {} body {}]
 
-test config-sources {effective locales, ordering and the default-only catalog} -body {
+test config-sources {a choices source preserves configured order and supports an empty list} -body {
     set spec {{"language":{"choicesFrom":"i18n_locales"}}}
     set populated [::ttrek::web::prefs::definitions $spec {} {i18n_locales {fr fr-CA}}]
     set empty [::ttrek::web::prefs::definitions $spec {} {i18n_locales {}}]

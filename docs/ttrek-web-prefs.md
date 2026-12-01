@@ -25,7 +25,7 @@ Add an app-specific key by adding an entry. Declare up to 32 keys matching `[a-z
 
 The combined cookie names and longest encoded choices must fit within 4096 bytes. Validation checks this before the app starts, leaving room in subsequent request headers for other cookies.
 
-For an app with an i18n mount, `"locale": {"choicesFrom": "i18n_locales"}` uses that mount's configured locale tags. Declare exactly one of `choices` and `choicesFrom`. An i18n mount with an empty locale list supports the site's default copy. Omit the preference default and unset the cookie to return to the site's default language.
+For an app with an i18n mount, `"locale": {"choicesFrom": "i18n_locales"}` uses that mount's configured locale tags. Declare exactly one of `choices` and `choicesFrom`. The first tag in `i18n_locales` is the site's default language. When the locale preference has no explicit default, clearing its cookie makes the catalog use that first tag.
 
 Cookie lifetimes are whole days from 1 through 400. Each preference inherits `prefs_max_age_days` (365 by default) unless it specifies `maxAgeDays`. A project can override the mount-wide lifetime in `etc/config.ini`:
 
