@@ -1,0 +1,25 @@
+{
+  "format": "ttrek-web-app/1",
+  "package": "ttrek-web-prefs",
+  "summary": "Read and save configured browser preferences.",
+  "safeInterp": {"command": "prefs", "target": "::ttrek::web::prefs::safe_interp_prefs"},
+  "mount": {
+    "native": true,
+    "requires": [],
+    "command": "::ttrek::web::prefs::mount",
+    "prefix": {"option": "-prefix", "default": "/prefs", "allowRoot": false},
+    "docs": "docs/ttrek-web-prefs.md"
+  },
+  "inputs": {
+    "settings.prefs_max_age_days": {
+      "type": "integer", "minimum": 1, "maximum": 400, "default": 365,
+      "summary": "Default preference cookie lifetime in days."
+    }
+  },
+  "router": {"engine": "tpathexp", "strict": true},
+  "routerMiddleware": [],
+  "routes": [
+    {"id": "save", "summary": "Save or clear one preference and redirect to a local page.",
+     "methods": ["POST"], "path": "", "handler": ["::ttrek::web::prefs::submit", {"bind": "config"}]}
+  ]
+}

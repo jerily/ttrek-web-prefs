@@ -1,0 +1,19 @@
+{
+  "name": "ttrek-web-prefs",
+  "version": "0.2.0",
+  "url": "https://github.com/jerily/ttrek-web-prefs",
+  "license": "BSD-3-Clause",
+  "description": "Configurable browser preferences for safe Tcl web handlers.",
+  "scripts": {},
+  "dependencies": {
+    "ttrek-web-i18n": "^0.2.0",
+    "tcl": ">=9.1.0,<10.0.0",
+    "ttrek-web-core": "^0.3.0",
+    "tjson": "^1.0.30"
+  },
+  "build": {"default": [
+    {"cmd": "cd"},
+    {"cmd": "cmake_config", "options": [{"name": "BUILD_TESTING", "value": "OFF"}]},
+    {"cmd": "cmake_install", "config": "Release"}
+  ]}
+}

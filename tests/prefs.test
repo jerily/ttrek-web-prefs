@@ -1,0 +1,164 @@
+package require tcltest
+namespace import ::tcltest::test
+package require ttrek-web-prefs::handler 1.0
+
+set site https://app.test
+set json {{"theme":{"choices":["system","dark","light"],"default":"system"},"density":{"choices":["très dense","small+%"]},"consent":{"choices":["accepted","declined"],"maxAgeDays":180}}}
+set defs [::ttrek::web::prefs::definitions $json {prefs_max_age_days 30}]
+set router [::tpathexp::router]
+set cfg [dict get [::ttrek::web::prefs::mount $router [dict create prefix /settings/prefs options [dict create -definitions $defs -origin $site]]] service]
+set baseReq [dict create method POST path /settings/prefs headers [dict create origin $site content-type application/x-www-form-urlencoded]]
+set success [dict create statusCode 200 headers {} body {}]
+
+test config-sources {a choices source preserves configured order and supports an empty list} -body {
+    set spec {{"language":{"choicesFrom":"i18n_locales"}}}
+    set populated [::ttrek::web::prefs::definitions $spec {} {i18n_locales {fr fr-CA}}]
+    set empty [::ttrek::web::prefs::definitions $spec {} {i18n_locales {}}]
+    list [dict get $populated language choices] [dict get $empty language choices]
+} -result {{fr fr-CA} {}}
+
+test config-invalid {malformed or unsupported definitions fail during configuration} -body {
+    set results {}
+    foreach bad {
+        null {{"a":{}}} {{"a":{"choices":[]}}} {{"uppercase!":{"choices":["a"]}}}
+        {{"a":{"choices":["x","x"]}}} {{"a":{"choices":[""]}}} {{"a":{"choices":[2]}}}
+        {{"a":{"choices":["x"],"default":"y"}}} {{"a":{"choices":["x"],"maxAgeDays":401}}}
+        {{"a":{"choices":["x"],"maxAgeDays":0}}} {{"a":{"choices":["x"],"maxAgeDays":1.5}}}
+        {{"a":{"choicesFrom":"i18n_locales"}}} {{"a":{"choices":["x"],"choicesFrom":"i18n_locales"}}}
+        {{"a":{"choices":["x"],"unknown":true}}}
+    } {lappend results [catch {::ttrek::web::prefs::definitions $bad}]}
+    lsort -unique $results
+} -result 1
+
+test safe-alias {read, stage, apply snapshot, accumulate, then clear} -setup {
+    set state [::ttrek::web::prefs::begin $cfg $baseReq]
+    set child [interp create -safe]
+    interp alias $child prefs {} ::ttrek::web::prefs::safe_interp_prefs /settings/prefs $state
+} -body {
+    set result [interp eval $child {
+        list [prefs get theme] [prefs exists theme] [prefs get consent] [prefs choices theme]
+    }]
+    interp eval $child {prefs set theme system}
+    lappend result [interp eval $child {prefs exists theme}] [expr {[$state finish $success] eq $success}]
+    interp eval $child {prefs apply; prefs set consent declined}
+    lappend result [llength [dict get [$state finish $success] multiValueHeaders Set-Cookie]]
+    interp eval $child {prefs apply; prefs unset theme; prefs apply}
+    lappend result [interp eval $child {prefs exists theme}] [dict get [$state finish $success] multiValueHeaders Set-Cookie]
+} -cleanup {interp delete $child; $state destroy} -result [list system 0 {} {system dark light} 1 1 1 0 [list \
+    {__Host-ttrek_pref_theme=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0} \
+    {__Host-ttrek_pref_consent=declined; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=15552000}]]
+
+test invalid-command {safe handlers can access only declared preference operations and values} -setup {
+    set state [::ttrek::web::prefs::begin $cfg $baseReq]
+} -body {
+    set codes {}
+    foreach args {{} {destroy} {finish foo} {set} {set theme red} {get other} {get theme extra}} {
+        catch {::ttrek::web::prefs::safe_interp_prefs /prefs $state {*}$args} msg options
+        lappend codes [dict get $options -errorcode]
+    }
+    lsort -unique $codes
+} -cleanup {$state destroy} -result {{TTREK DATA 422}}
+
+test cookie-volume {configured choices fit the combined request cookie budget} -body {
+    set entries {}
+    for {set i 0} {$i < 16} {incr i} {
+        dict set entries pref$i [list M [dict create choices [list L [list [list S [string repeat = 120]]]]]]
+    }
+    catch {::ttrek::web::prefs::definitions [::tjson::typed_to_json [list M $entries]]} message
+    set message
+} -result {Combined preference cookies exceed the 4096-byte budget.}
+
+test header-merge {preserve single and repeated cookies, deduplicate shadow and repeated finish} -setup {
+    set state [::ttrek::web::prefs::begin $cfg $baseReq]
+} -body {
+    $state preference set theme dark
+    $state preference apply
+    set original [dict create statusCode 303 headers [dict create SeT-CoOkIe session=x Location /home] \
+        multiValueHeaders [dict create set-cookie {session=x cart=c} Vary {Accept}]]
+    set result [$state finish $original]
+    list [dict get $result headers] [dict get $result multiValueHeaders] [expr {[$state finish $result] eq $result}] \
+        [expr {[$state finish [dict replace $original statusCode 422]] eq [dict replace $original statusCode 422]}]
+} -cleanup {$state destroy} -result [list {Location /home} [dict create Vary Accept Set-Cookie \
+        [list session=x cart=c {__Host-ttrek_pref_theme=dark; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=2592000}]] 1 1]
+
+test incoming {ignore other cookies, invalid values and duplicates across header fields} -body {
+    set results {}
+    foreach headers [list \
+        [dict create Cookie {session=abc; __Host-ttrek_pref_theme=dark; ttrek_pref_theme=light}] \
+        [dict create Cookie {__Host-ttrek_pref_theme=retired}] \
+        [dict create Cookie {__Host-ttrek_pref_theme=dark; __Host-ttrek_pref_theme=light}]] {
+        set state [::ttrek::web::prefs::begin $cfg [dict create method GET headers $headers]]
+        lappend results [$state preference get theme] [$state preference exists theme]
+        $state destroy
+    }
+    return $results
+} -result {dark 1 system 0 system 0}
+
+test embedded {secure partitioned cookies use the same attributes for setting and deletion} -body {
+    set req [dict replace $baseReq headers {origin http://app.localhost:8180}]
+    set state [::ttrek::web::prefs::begin [dict replace $cfg -embedded true -origin http://app.localhost:8180] $req]
+    try {
+        $state preference set theme dark
+        $state preference apply
+        set first [dict get [$state finish $success] multiValueHeaders Set-Cookie]
+        $state preference unset theme
+        $state preference apply
+        lappend first {*}[dict get [$state finish $success] multiValueHeaders Set-Cookie]
+    } finally {$state destroy}
+} -result [list {__Host-ttrek_pref_8180_theme=dark; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=2592000} \
+    {__Host-ttrek_pref_8180_theme=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0}]
+
+test localhost-ports {apps on the same hostname and different ports read their own choices} -body {
+    set req [dict replace $baseReq method GET headers {Cookie {ttrek_pref_8080_theme=light; ttrek_pref_8180_theme=dark}}]
+    set result {}
+    foreach port {8080 8180} {
+        set state [::ttrek::web::prefs::begin [dict replace $cfg -origin http://localhost:$port] $req]
+        lappend result [$state preference get theme]
+        $state destroy
+    }
+    return $result
+} -result {light dark}
+
+test origin {reads work everywhere, writes require a matching POST} -body {
+    set codes {}
+    foreach req [list [dict replace $baseReq method GET] [dict replace $baseReq headers {}] \
+        [dict replace $baseReq headers {origin https://other.test}] \
+        [dict replace $baseReq multiValueHeaders {Origin {https://app.test https://other.test}}]] {
+        set state [::ttrek::web::prefs::begin $cfg $req]
+        foreach args {{set theme light} {unset theme} {apply}} {
+            catch {$state preference {*}$args} msg opts
+            lappend codes [dict get $opts -errorcode]
+        }
+        $state destroy
+    }
+    lsort -unique $codes
+} -result {{TTREK DATA 403}}
+
+test anonymous-roundtrip {native form redirects and a subsequent GET reads the encoded value} -body {
+    set reply [$router dispatch [dict replace $baseReq body {key=density&value=tr%C3%A8s+dense&return_to=%2Fguide%3Ftab%3D1%23top}] {}]
+    set line [lindex [dict get $reply multiValueHeaders Set-Cookie] 0]
+    set pair [lindex [split $line {;}] 0]
+    set state [::ttrek::web::prefs::begin $cfg [dict create method GET headers [dict create cookie $pair]]]
+    try {
+        list [dict get $reply statusCode] [dict get $reply headers location] $pair [$state preference get density]
+    } finally {$state destroy}
+} -result {303 /guide?tab=1#top __Host-ttrek_pref_density=tr%C3%A8s%20dense {très dense}}
+
+test form-errors {invalid forms have no cookies and resetting is an explicit action} -body {
+    set codes {}
+    foreach {body code} {
+        {key=theme&value=light&return_to=%2F%2Fexample.test} 400
+        {key=theme&value=light&return_to=%2F%255cwrong} 400
+        {key=theme&value=light&unexpected=x} 400 {key=theme&unset=no} 400
+        {key=theme&value=light&unset=1} 400 {key=bad&value=light} 422
+        {key=theme&value=blue} 422 {key=theme&key=theme&value=dark} 400
+    } {
+        set reply [$router dispatch [dict replace $baseReq body $body] {}]
+        if {[dict get $reply statusCode] != $code || [dict exists $reply multiValueHeaders]} {error $reply}
+    }
+    set reply [$router dispatch [dict replace $baseReq body key=theme&unset=1] {}]
+    list [dict get $reply statusCode] [dict get $reply headers location] [dict get $reply multiValueHeaders Set-Cookie]
+} -result [list 303 / [list {__Host-ttrek_pref_theme=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0}]]
+
+$router destroy
+::tcltest::cleanupTests
